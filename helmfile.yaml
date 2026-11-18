@@ -1,0 +1,70 @@
+repositories:
+  - name: metallb
+    url: https://metallb.github.io/metallb
+  - name: fleet
+    url: https://rancher.github.io/fleet
+
+releases:
+  - name: metallb
+    namespace: metallb-system
+    createNamespace: true
+    chart: metallb/metallb
+    version: 0.14.9
+    wait: true
+    atomic: true
+    timeout: 300
+    values:
+      - speaker:
+          frr:
+            enabled: false
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+        frrk8s:
+          enabled: false
+        controller:
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+
+  - name: metallb-config
+    namespace: metallb-system
+    chart: ./charts/metallb-config
+    needs:
+      - metallb-system/metallb
+    wait: true
+    atomic: true
+    timeout: 300
+
+  - name: fleet-crd
+    namespace: cattle-fleet-system
+    createNamespace: true
+    chart: fleet/fleet-crd
+    version: 0.12.3
+    needs:
+      - metallb-system/metallb-config
+    wait: true
+    atomic: true
+    timeout: 300
+
+  - name: fleet
+    namespace: cattle-fleet-system
+    chart: fleet/fleet
+    version: 0.12.3
+    needs:
+      - cattle-fleet-system/fleet-crd
+    wait: true
+    atomic: true
+    timeout: 600
+    values:
+      - controller:
+          reconciler:
+            workers:
+              bundle: "2"
+              bundledeployment: "2"
+              cluster: "2"
+              clustergroup: "2"
+              gitrepo: "2"
+              imagescan: "1"
