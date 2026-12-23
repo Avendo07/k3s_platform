@@ -98,15 +98,128 @@ reverse CRD schema or stored-resource changes safely.
 
 ## Flux workflow
 
-Flux is installed as a controller set only; no `GitRepository` or other source
-is created automatically. Add a source and a `Kustomization` (or `HelmRelease`)
-explicitly when you choose a repository and desired reconciliation workflow.
+Helmfile installs the Flux controllers and CRDs. Apply
+[`bootstrap/platform-sync.yaml`](bootstrap/platform-sync.yaml) once with `kubectl`
+after the CRDs and the Git credential Secret are ready. This registers the
+repository and reconciles `platform/`; no Flux CLI is required.
 Flux CRDs are annotated with Helm's `helm.sh/resource-policy: keep`, so chart
 uninstall/Helmfile destroy retains them. This does not retain Flux custom
 resources automatically, nor does it protect CRDs from manual deletion. Plan
 CRD upgrades and eventual cleanup explicitly; remove Flux custom resources and
 confirm no controllers or workloads depend on the APIs before manually deleting
 retained CRDs.
+
+## First platform deployment: PostgreSQL
+
+Flux reconciles [`platform/`](platform/). It contains a single PostgreSQL instance
+with a 5 GiB volume on the cluster's default StorageClass and a PostgREST smoke
+app. PostgreSQL is reachable inside Kubernetes at `postgres.platform:5432`;
+Traefik exposes only the read-only check at
+`http://postgres-check.platform.arpa/health`. It returns a constant from a SQL
+view using a non-admin database login, not a database console or application data.
+Keep the ingress LAN-only. This is a single-node starting point, not a backup or
+high-availability setup.
+
+### 1. Prepare and publish
+
+Use a working kubeconfig for the target cluster. Confirm the target has a default
+StorageClass with enough capacity, and that the Helmfile-installed Flux
+controllers and the Traefik IngressClass are ready. If Flux isn't installed yet,
+run `helmfile -l name=flux sync --include-transitive-needs` first.
+
+```bash
+kubectl config current-context
+kubectl get storageclass
+kubectl get ingressclass traefik
+kubectl -n flux-system get deployments
+kubectl kustomize platform
+```
+
+Review, commit, and push the platform manifests to the branch Flux will track.
+Flux reads Git, not the working copy on your workstation.
+
+### 2. Create the database credentials once
+
+On the first deployment only, run this in a shell with `openssl` and `kubectl`.
+If `postgres-auth` already exists, stop and verify its ownership and compatibility
+instead of replacing it. The passwords are not checked into Git.
+
+```bash
+kubectl apply -f platform/namespace.yaml
+(
+  set -eu
+  umask 077
+  secret_dir=$(mktemp -d)
+  trap 'rm -rf -- "$secret_dir"' EXIT
+  admin_password=$(openssl rand -hex 32)
+  check_password=$(openssl rand -hex 32)
+  printf '%s' "$admin_password" > "$secret_dir/admin-password"
+  printf '%s' "$check_password" > "$secret_dir/check-password"
+  kubectl -n platform create secret generic postgres-auth \
+    --from-file=admin-password="$secret_dir/admin-password" \
+    --from-file=check-password="$secret_dir/check-password"
+)
+```
+
+Back up the credentials and the database volume. PostgreSQL applies the bundled
+initialization SQL and admin password only on a new data directory. Changing the
+Secret or SQL later does not rotate database passwords or migrate an existing
+volume.
+
+### 3. Register the Git source and verify
+
+For private GitHub access over HTTPS, create an expiring fine-grained personal
+access token restricted to this repository with **Contents: Read-only**. Use
+your GitHub login as `username` and the token (not your GitHub password) as
+`password`. If an organization owns the repo, make sure the token is approved
+under its policy. The bootstrap manifest targets this repo's `main` branch;
+edit the URL and branch there if using a different Git host or ref. Don't put
+credentials in the URL. Use a Git host reachable even when the platform is down.
+
+From the repository root, create `.env` only if it doesn't already exist:
+
+```bash
+(umask 077; set -C; cat .env.example > .env)
+chmod 600 .env
+```
+
+Edit `.env` with the two real values as plain `key=value` lines, without shell
+quotes. `.env` is gitignored; don't source it, print it, or commit it. Load it
+into a Secret in the same namespace as the `GitRepository`, then apply the
+bootstrap manifest:
+
+```bash
+kubectl -n flux-system create secret generic platform-git-auth \
+  --from-env-file=.env --dry-run=client -o yaml \
+  | kubectl apply --server-side -f -
+kubectl apply -f bootstrap/platform-sync.yaml
+
+kubectl -n flux-system get gitrepositories,kustomizations
+kubectl -n platform get pods,pvc,svc,ingress
+```
+
+Look for `Ready=True` on both Flux resources. On failure, use `kubectl -n
+flux-system describe gitrepository platform-source` to inspect the source
+status. For a public repo, omit `spec.secretRef` and skip the Git Secret. To
+rotate a private token, update `.env` and rerun the Secret command. Flux uses the
+Kubernetes Secret, not the local file, after bootstrap; protect access to both.
+
+Pruning is initially disabled so removing a manifest from Git won't automatically
+remove the platform workloads. Review backups and retention before changing that
+setting or deleting the `platform` namespace.
+
+From a LAN client using normal DHCP-provided DNS:
+
+```bash
+dig postgres-check.platform.arpa A +short
+curl --fail --show-error http://postgres-check.platform.arpa/health
+```
+
+Expect `192.168.0.241` for DNS and HTTP 200 with `[{"ok":1}]`. To isolate
+Traefik routing from client DNS, use
+`curl --fail --resolve postgres-check.platform.arpa:80:192.168.0.241 http://postgres-check.platform.arpa/health`.
+If that works but the normal lookup doesn't, check the client resolver and deploy
+the LAN DNS recursion-availability fix before retrying.
 
 ## Migrating from Fleet
 
