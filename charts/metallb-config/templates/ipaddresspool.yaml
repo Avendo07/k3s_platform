@@ -5,4 +5,26 @@ metadata:
   namespace: {{ .Release.Namespace }}
 spec:
   addresses:
-    - 192.168.0.240-192.168.0.245
+    - 192.168.0.240/32
+    - 192.168.0.242/32
+    - 192.168.0.244-192.168.0.245
+---
+apiVersion: metallb.io/v1beta1
+kind: IPAddressPool
+metadata:
+  name: lan-dns
+  namespace: {{ .Release.Namespace }}
+spec:
+  autoAssign: false
+  addresses:
+    - 192.168.0.243/32
+---
+apiVersion: metallb.io/v1beta1
+kind: IPAddressPool
+metadata:
+  name: lan-ingress
+  namespace: {{ .Release.Namespace }}
+spec:
+  autoAssign: false
+  addresses:
+    - 192.168.0.241/32

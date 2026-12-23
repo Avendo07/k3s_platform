@@ -40,6 +40,15 @@ releases:
     atomic: true
     timeout: 300
 
+  - name: lan-network
+    namespace: kube-system
+    chart: ./charts/lan-network
+    needs:
+      - metallb-system/metallb-config
+    wait: true
+    atomic: true
+    timeout: 300
+
   - name: flux
     namespace: flux-system
     createNamespace: true

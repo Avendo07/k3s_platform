@@ -1,0 +1,5 @@
+traefikIP: 192.168.0.241
+upstreamDNS: 1.1.1.1
+zones:
+  - apps.arpa
+  - platform.arpa

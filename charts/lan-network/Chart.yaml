@@ -1,0 +1,5 @@
+apiVersion: v2
+name: lan-network
+description: Home LAN DNS and ingress configuration for bundled k3s components
+type: application
+version: 0.1.0

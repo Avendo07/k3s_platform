@@ -6,3 +6,5 @@ metadata:
 spec:
   ipAddressPools:
     - lan-pool
+    - lan-dns
+    - lan-ingress
