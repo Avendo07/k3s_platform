@@ -10,6 +10,8 @@ releases:
     createNamespace: true
     chart: metallb/metallb
     version: 0.14.9
+    # MetalLB injects webhook CAs after install; Helm 4 SSA conflicts with that field manager.
+    serverSide: "false"
     wait: true
     atomic: true
     timeout: 300
