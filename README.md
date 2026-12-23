@@ -38,6 +38,42 @@ The `needs` relationships and readiness waits ensure dependent releases are not
 started before their prerequisites are ready. Helmfile and `kubectl` should
 continue to target the intended cluster throughout.
 
+## Bootstrap a new cluster
+
+Helmfile prepares the cluster; Flux takes over **only `platform/`** after you
+register the Git source. Run these steps once per cluster:
+
+1. **Prepare k3s and the workstation.** Use the intended kubeconfig, keep k3s's
+   bundled CoreDNS and Traefik, and disable bundled ServiceLB. Check the
+   [network prerequisites](#network-prerequisites) and
+   [LAN DNS preflight](#1-check-the-existing-cluster-and-ips). Install Helm and
+   Helmfile as shown under [Install](#install), and verify a default StorageClass
+   is available for PostgreSQL. No Flux CLI is needed.
+2. **Install the day-zero stack.** Run `helmfile sync` to install MetalLB, the
+   LAN networking configuration, and the Flux controllers and CRDs. Verify DNS
+   at `192.168.0.243` and Traefik at `192.168.0.241` before relying on them.
+   Configure the router to advertise `.243` if you want LAN clients to use these
+   names automatically. Router DHCP is not required for Flux to fetch Git.
+3. **Publish and provision credentials.** Push the manifests to the branch
+   listed in `bootstrap/platform-sync.yaml`. Create the `platform` namespace and
+   [`postgres-auth`](#2-create-the-database-credentials-once) Secret. For the
+   dashboard's LAN URL, also provision
+   [`flux-status-auth` and `flux-status-tls`](#read-only-flux-status-page).
+   The default Git source is public and needs no Secret. For a private source,
+   [configure its Git Secret](#3-register-the-git-source-and-verify) first.
+4. **Start reconciliation.** Apply the bootstrap manifest once, then check the
+   source and Kustomization:
+
+   ```bash
+   kubectl apply -f bootstrap/platform-sync.yaml
+   kubectl -n flux-system get gitrepositories,kustomizations
+   ```
+
+   Expect `Ready=True` on `platform-source` and `platform`. Once they're ready,
+   pushes to the tracked branch update `platform/` automatically. Don't rerun
+   Helmfile for ordinary platform changes. Helmfile still owns the day-zero
+   stack, and credentials and router settings remain outside Flux.
+
 ## Uninstall
 
 **Before removing LAN DNS**, change the TP-Link DHCP Primary DNS from
@@ -100,8 +136,9 @@ reverse CRD schema or stored-resource changes safely.
 
 Helmfile installs the Flux controllers and CRDs. Apply
 [`bootstrap/platform-sync.yaml`](bootstrap/platform-sync.yaml) once with `kubectl`
-after the CRDs and the Git credential Secret are ready. This registers the
-repository and reconciles `platform/`; no Flux CLI is required.
+after the CRDs are ready and, for a private source, the Git credential Secret
+is in place. This registers the repository and reconciles `platform/`; no Flux
+CLI is required.
 Flux CRDs are annotated with Helm's `helm.sh/resource-policy: keep`, so chart
 uninstall/Helmfile destroy retains them. This does not retain Flux custom
 resources automatically, nor does it protect CRDs from manual deletion. Plan
@@ -168,7 +205,11 @@ volume.
 
 ### 3. Register the Git source and verify
 
-For private GitHub access over HTTPS, create an expiring fine-grained personal
+The default Git source is public. For that source, skip `.env` and the Git
+Secret and go straight to applying the bootstrap manifest below.
+
+For private GitHub access over HTTPS, add `spec.secretRef.name: platform-git-auth`
+to the `GitRepository` in the bootstrap manifest and create an expiring fine-grained personal
 access token restricted to this repository with **Contents: Read-only**. Use
 your GitHub login as `username` and the token (not your GitHub password) as
 `password`. If an organization owns the repo, make sure the token is approved
@@ -185,13 +226,17 @@ chmod 600 .env
 
 Edit `.env` with the two real values as plain `key=value` lines, without shell
 quotes. `.env` is gitignored; don't source it, print it, or commit it. Load it
-into a Secret in the same namespace as the `GitRepository`, then apply the
-bootstrap manifest:
+into a Secret in the same namespace as the `GitRepository`:
 
 ```bash
 kubectl -n flux-system create secret generic platform-git-auth \
   --from-env-file=.env --dry-run=client -o yaml \
   | kubectl apply --server-side -f -
+```
+
+Apply the bootstrap manifest for either a public or private repository:
+
+```bash
 kubectl apply -f bootstrap/platform-sync.yaml
 
 kubectl -n flux-system get gitrepositories,kustomizations
@@ -200,8 +245,8 @@ kubectl -n platform get pods,pvc,svc,ingress
 
 Look for `Ready=True` on both Flux resources. On failure, use `kubectl -n
 flux-system describe gitrepository platform-source` to inspect the source
-status. For a public repo, omit `spec.secretRef` and skip the Git Secret. To
-rotate a private token, update `.env` and rerun the Secret command. Flux uses the
+status. To rotate a private token, update `.env` and rerun the Secret command.
+Flux uses the
 Kubernetes Secret, not the local file, after bootstrap; protect access to both.
 
 Pruning is initially disabled so removing a manifest from Git won't automatically
@@ -366,6 +411,69 @@ configured upstream over TCP and UDP 53. The LAN also loses public DNS during a
 cluster outage. To recover client internet DNS, temporarily restore a working
 public resolver in DHCP and renew leases. See [Uninstall](#uninstall) to remove
 only the LAN customization or the whole stack.
+
+## Read-only Flux status page
+
+[`platform/flux-status/`](platform/flux-status/) adds one small status pod, not
+another controller or operator. It shows readiness, revisions, and the latest
+Ready condition messages for `GitRepository`, `Kustomization`, and `HelmRelease`
+objects in `flux-system`. Its service account can only list those resource kinds
+in that namespace; it cannot read Secrets or trigger reconciliations.
+
+The LAN URL is <https://flux-status.platform.arpa/>. Before publishing the
+Ingress, create two Secrets in `platform`: `flux-status-auth` holds a bcrypt
+password hash for Traefik BasicAuth, and `flux-status-tls` holds a certificate
+and key for `flux-status.platform.arpa`. The NetworkPolicy assumes the k3s
+network policy controller is enabled and Traefik pods in `kube-system` have
+`app.kubernetes.io/name=traefik`; verify the label before deploying.
+
+```bash
+kubectl get crd middlewares.traefik.io
+kubectl -n kube-system get pods -l app.kubernetes.io/name=traefik
+```
+
+Use `htpasswd` (provided by the Manjaro `apache` package; no need to enable
+Apache) to provision the login. Use a certificate from a CA your LAN clients
+trust if you have one. Otherwise, the following first-time setup creates a
+local self-signed certificate and prompts for the dashboard password:
+
+```bash
+(
+  set -eu
+  umask 077
+  cert_dir="$HOME/.local/share/k3s-flux-status"
+  mkdir -p "$cert_dir"
+  htpasswd -cB "$cert_dir/users" viewer
+  openssl req -x509 -newkey rsa:3072 -nodes -days 90 \
+    -subj /CN=flux-status.platform.arpa \
+    -addext subjectAltName=DNS:flux-status.platform.arpa \
+    -keyout "$cert_dir/tls.key" -out "$cert_dir/tls.crt"
+  kubectl -n platform create secret generic flux-status-auth \
+    --from-file=users="$cert_dir/users"
+  kubectl -n platform create secret tls flux-status-tls \
+    --cert="$cert_dir/tls.crt" --key="$cert_dir/tls.key"
+)
+```
+
+Keep the key and password hash out of Git. Trust only the public certificate
+(`tls.crt`), not its private key, on clients that use the self-signed setup.
+After Flux applies the Ingress, check that requesting the URL without a login
+returns HTTP 401, then confirm access with the `viewer` login. For a CLI test
+with the self-signed certificate, `curl --cacert
+"$HOME/.local/share/k3s-flux-status/tls.crt" -u viewer
+https://flux-status.platform.arpa/` prompts for the password. Keep this Ingress
+LAN-only; do not port-forward it on the router.
+
+For a diagnostic fallback, use an authenticated Kubernetes port forward. It
+bypasses Traefik, so leave it bound to localhost:
+
+```bash
+kubectl -n platform rollout status deployment/flux-status
+kubectl -n platform port-forward --address 127.0.0.1 deployment/flux-status 8080:8080
+```
+
+Open <http://127.0.0.1:8080> and reload to refresh. If Flux cannot start or apply
+the platform at all, use the CLI health checks below instead.
 
 ## Flux health checks
 
