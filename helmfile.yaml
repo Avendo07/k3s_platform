@@ -1,8 +1,8 @@
 repositories:
   - name: metallb
     url: https://metallb.github.io/metallb
-  - name: fleet
-    url: https://rancher.github.io/fleet
+  - name: fluxcd-community
+    url: https://fluxcd-community.github.io/helm-charts
 
 releases:
   - name: metallb
@@ -38,33 +38,23 @@ releases:
     atomic: true
     timeout: 300
 
-  - name: fleet-crd
-    namespace: cattle-fleet-system
+  - name: flux
+    namespace: flux-system
     createNamespace: true
-    chart: fleet/fleet-crd
-    version: 0.12.3
+    chart: fluxcd-community/flux2
+    version: 2.20.0
     needs:
       - metallb-system/metallb-config
     wait: true
     atomic: true
-    timeout: 300
-
-  - name: fleet
-    namespace: cattle-fleet-system
-    chart: fleet/fleet
-    version: 0.12.3
-    needs:
-      - cattle-fleet-system/fleet-crd
-    wait: true
-    atomic: true
     timeout: 600
     values:
-      - controller:
-          reconciler:
-            workers:
-              bundle: "2"
-              bundledeployment: "2"
-              cluster: "2"
-              clustergroup: "2"
-              gitrepo: "2"
-              imagescan: "1"
+      - crds:
+          annotations:
+            helm.sh/resource-policy: keep
+        imageAutomationController:
+          create: false
+        imageReflectionController:
+          create: false
+        notificationController:
+          create: false

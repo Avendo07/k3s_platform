@@ -17,9 +17,10 @@ order:
 1. MetalLB into `metallb-system`.
 2. The local `metallb-config` chart, which configures MetalLB's address pool and
    Layer 2 advertisement.
-3. Fleet CRDs.
-4. Standalone Fleet into `cattle-fleet-system`, after its CRDs are installed
-   and ready.
+3. Flux 2 into `flux-system`, after `metallb-config` is ready. The chart
+   installs Flux CRDs and the source, kustomize, and helm controllers. Image
+   automation, image reflection, and notification controllers are disabled to
+   keep the installation small.
 
 The `needs` relationships and readiness waits ensure dependent releases are not
 started before their prerequisites are ready. Helmfile and `kubectl` should
@@ -48,12 +49,42 @@ configuration rollback, revert the relevant configuration in Git and run
 when CRDs have changed; reverting chart configuration does not necessarily
 reverse CRD schema or stored-resource changes safely.
 
+## Flux workflow
+
+Flux is installed as a controller set only; no `GitRepository` or other source
+is created automatically. Add a source and a `Kustomization` (or `HelmRelease`)
+explicitly when you choose a repository and desired reconciliation workflow.
+Flux CRDs are annotated with Helm's `helm.sh/resource-policy: keep`, so chart
+uninstall/Helmfile destroy retains them. This does not retain Flux custom
+resources automatically, nor does it protect CRDs from manual deletion. Plan
+CRD upgrades and eventual cleanup explicitly; remove Flux custom resources and
+confirm no controllers or workloads depend on the APIs before manually deleting
+retained CRDs.
+
+## Migrating from Fleet
+
+Changing `helmfile.yaml` does not automatically uninstall the removed Fleet
+releases: `helmfile sync` operates on releases declared in the current state
+and will not remove Fleet merely because its declarations disappeared. Do not
+blindly delete Fleet CRDs, namespaces, or custom resources; they may represent
+active workload definitions or data.
+
+For an existing installation, first inventory Fleet releases, CRDs, custom
+resources, managed workloads, and any Fleet Git repositories/bundles. Decide
+whether to preserve, transfer, or retire each workload. If transferring, define
+and review equivalent Flux sources/reconciliation resources and verify the
+workloads are healthy and ownership/reconciliation will not conflict. Only then
+uninstall Fleet releases deliberately (for example, after reviewing the
+specific `helm uninstall` targets), and remove Fleet CRDs/custom resources only
+after confirming they are no longer needed. Back up state and use a staged
+migration; this change does not perform a migration or choose a Git repository.
+
 ## Adding releases
 
 Declare follow-up Helm releases in the root Helmfile with a namespaced
-`needs` reference on `cattle-fleet-system/fleet` so they wait for standalone
-Fleet. For plain Kubernetes resources that do not need their own Helm release,
-a local chart can be used and included as a Helmfile release.
+`needs` reference on `flux-system/flux` so they wait for Flux. For plain
+Kubernetes resources that do not need their own Helm release, a local chart can
+be used and included as a Helmfile release.
 
 ## Network prerequisites
 
@@ -78,22 +109,12 @@ Restart the k3s server after changing it, and confirm the node returns Ready
 before continuing. Do not disable Traefik for this setup: its `LoadBalancer`
 service can acquire an address from MetalLB.
 
-## Fleet: standalone versus Rancher
+## Flux health checks
 
-This setup installs Fleet as a standalone in-cluster controller; it does not
-install Rancher or require the Rancher UI. Standalone Fleet can manage Git-based
-bundles and targets in its own cluster. Rancher provides a UI and centralized
-multi-cluster management when that is needed, but it is a separate deployment
-and is not required for this single-cluster flow. Do not install Fleet a second
-time through Rancher on top of the standalone installation.
-
-After installation, check that the Fleet CRDs are established, the controller
-is Available, and the cluster/bundle resources report ready rather than stalled
-or errored. For GitOps issues, inspect Fleet resource status, controller logs,
-and events; also verify repository access and bundle rendering. Allow for
-reconciliation time and tune resource requests/limits, replicas, and
-reconciliation settings based on observed load and cluster capacity. Readiness
-time and resource needs depend on the cluster and workload; no fixed quantity
-or version is guaranteed here.
+After installation, check that Flux CRDs are established and the source,
+kustomize, and helm controllers are Available. Once you add sources and
+reconciliation resources, inspect their status, controller logs, and events;
+verify repository access and rendered output. Allow for reconciliation time and
+tune resources based on observed load and cluster capacity.
 
 
