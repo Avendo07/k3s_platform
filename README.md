@@ -164,8 +164,10 @@ service can acquire an address from MetalLB.
 | `192.168.0.241` | Traefik: HTTP/HTTPS ingress. The `lan-ingress` pool pins the Service to this address. |
 
 The LAN listener answers `*.apps.arpa` and `*.platform.arpa` with the
-Traefik IP and forwards other queries to `1.1.1.1`. Kubernetes DNS keeps its
-existing listener and config.
+Traefik IP and forwards other queries to `1.1.1.1`. Local replies advertise
+recursion availability (`ra`) so clients such as `nslookup` accept them; the
+local zones are still answered directly, never forwarded. Kubernetes DNS keeps
+its existing listener and config.
 
 `apps.arpa` and `platform.arpa` are local overrides, not public delegations.
 Only `home.arpa` is designated for home networks under `.arpa`.
@@ -238,7 +240,9 @@ dig @192.168.0.243 example.org A +tcp +short
 ```
 
 The first two should return `192.168.0.241`; the last two should return public
-addresses. The DNS records do not deploy those apps. To test HTTP, point a test
+addresses. Run `dig @192.168.0.243 demo.apps.arpa A` without `+short` to check
+that the local reply includes the `ra` flag, then run `nslookup demo.apps.arpa`
+to check the client's default resolver path. The DNS records do not deploy those apps. To test HTTP, point a test
 Ingress (`ingressClassName: traefik`, host `demo.apps.arpa`) at a running
 `ClusterIP` test service. Once the client receives `.243` via DHCP, use
 `curl http://demo.apps.arpa` from that client; no IP or custom port is needed.

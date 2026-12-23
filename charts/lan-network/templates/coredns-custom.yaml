@@ -7,6 +7,9 @@ data:
   lan.server: |
     {{- range .Values.zones }}
     {{ . }}:1053 {
+        header {
+            response set ra
+        }
         template IN A {
             match "^.+[.]{{ . | replace "." "[.]" }}[.]$"
             answer "{{ "{{ .Name }}" }} 60 IN A {{ $.Values.traefikIP }}"
