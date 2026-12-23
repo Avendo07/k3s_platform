@@ -1,0 +1,78 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres-check
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres-check
+  template:
+    metadata:
+      labels:
+        app: postgres-check
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: postgrest
+          image: postgrest/postgrest:v14.5
+          env:
+            - name: PGHOST
+              value: postgres
+            - name: PGDATABASE
+              value: platform
+            - name: PGUSER
+              value: postgres_check_login
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-auth
+                  key: check-password
+            - name: PGRST_DB_SCHEMAS
+              value: postgres_check
+            - name: PGRST_DB_ANON_ROLE
+              value: postgres_check
+            - name: PGRST_OPENAPI_MODE
+              value: disabled
+          ports:
+            - name: http
+              containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-check
+spec:
+  type: ClusterIP
+  selector:
+    app: postgres-check
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: postgres-check
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: postgres-check.platform.arpa
+      http:
+        paths:
+          - path: /health
+            pathType: Exact
+            backend:
+              service:
+                name: postgres-check
+                port:
+                  name: http
