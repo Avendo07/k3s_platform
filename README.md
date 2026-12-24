@@ -58,11 +58,11 @@ register the Git source. Run these steps once per cluster:
    names automatically. Router DHCP is not required for Flux to fetch Git.
 3. **Publish and provision credentials.** Push the manifests to the branch
    listed in `bootstrap/platform-sync.yaml`. Create the `platform` namespace and
-   [`postgres-auth`](#2-create-the-database-credentials-once) Secret. Headlamp
+   [`postgres-auth`](platform/postgres/README.md#create-the-database-credentials-once) Secret. Headlamp
    uses the shared LAN certificate. The legacy custom dashboard still uses
-   [`flux-status-auth` and `flux-status-tls`](#read-only-flux-status-page).
+   [`flux-status-auth` and `flux-status-tls`](platform/flux-status/README.md).
    The default Git source is public and needs no Secret. For a private source,
-   [configure its Git Secret](#3-register-the-git-source-and-verify) first.
+   [configure its Git Secret](#register-the-git-source-and-verify) first.
 4. **Start reconciliation.** Apply the bootstrap manifest once, then check the
    source and Kustomization:
 
@@ -148,64 +148,7 @@ CRD upgrades and eventual cleanup explicitly; remove Flux custom resources and
 confirm no controllers or workloads depend on the APIs before manually deleting
 retained CRDs.
 
-## First platform deployment: PostgreSQL
-
-Flux reconciles [`platform/`](platform/). It contains a single PostgreSQL instance
-with a 5 GiB volume on the cluster's default StorageClass and a PostgREST smoke
-app. PostgreSQL is reachable inside Kubernetes at `postgres.platform:5432`;
-Traefik exposes only the read-only check at
-`http://postgres-check.platform.arpa/health`. It returns a constant from a SQL
-view using a non-admin database login, not a database console or application data.
-Keep the ingress LAN-only. This is a single-node starting point, not a backup or
-high-availability setup.
-
-### 1. Prepare and publish
-
-Use a working kubeconfig for the target cluster. Confirm the target has a default
-StorageClass with enough capacity, and that the Helmfile-installed Flux
-controllers and the Traefik IngressClass are ready. If Flux isn't installed yet,
-run `helmfile -l name=flux sync --include-transitive-needs` first.
-
-```bash
-kubectl config current-context
-kubectl get storageclass
-kubectl get ingressclass traefik
-kubectl -n flux-system get deployments
-kubectl kustomize platform
-```
-
-Review, commit, and push the platform manifests to the branch Flux will track.
-Flux reads Git, not the working copy on your workstation.
-
-### 2. Create the database credentials once
-
-On the first deployment only, run this in a shell with `openssl` and `kubectl`.
-If `postgres-auth` already exists, stop and verify its ownership and compatibility
-instead of replacing it. The passwords are not checked into Git.
-
-```bash
-kubectl apply -f platform/namespace.yaml
-(
-  set -eu
-  umask 077
-  secret_dir=$(mktemp -d)
-  trap 'rm -rf -- "$secret_dir"' EXIT
-  admin_password=$(openssl rand -hex 32)
-  check_password=$(openssl rand -hex 32)
-  printf '%s' "$admin_password" > "$secret_dir/admin-password"
-  printf '%s' "$check_password" > "$secret_dir/check-password"
-  kubectl -n platform create secret generic postgres-auth \
-    --from-file=admin-password="$secret_dir/admin-password" \
-    --from-file=check-password="$secret_dir/check-password"
-)
-```
-
-Back up the credentials and the database volume. PostgreSQL applies the bundled
-initialization SQL and admin password only on a new data directory. Changing the
-Secret or SQL later does not rotate database passwords or migrate an existing
-volume.
-
-### 3. Register the Git source and verify
+### Register the Git source and verify
 
 The default Git source is public. For that source, skip `.env` and the Git
 Secret and go straight to applying the bootstrap manifest below.
@@ -248,25 +191,23 @@ kubectl -n platform get pods,pvc,svc,ingress
 Look for `Ready=True` on both Flux resources. On failure, use `kubectl -n
 flux-system describe gitrepository platform-source` to inspect the source
 status. To rotate a private token, update `.env` and rerun the Secret command.
-Flux uses the
-Kubernetes Secret, not the local file, after bootstrap; protect access to both.
+Flux uses the Kubernetes Secret, not the local file, after bootstrap; protect access to both.
 
 Pruning is initially disabled so removing a manifest from Git won't automatically
 remove the platform workloads. Review backups and retention before changing that
 setting or deleting the `platform` namespace.
 
-From a LAN client using normal DHCP-provided DNS:
+## Platform applications
 
-```bash
-dig postgres-check.platform.arpa A +short
-curl --fail --show-error http://postgres-check.platform.arpa/health
-```
+Flux reconciles [`platform/`](platform/). See each component's README for its
+setup, access, and verification steps:
 
-Expect `192.168.0.241` for DNS and HTTP 200 with `[{"ok":1}]`. To isolate
-Traefik routing from client DNS, use
-`curl --fail --resolve postgres-check.platform.arpa:80:192.168.0.241 http://postgres-check.platform.arpa/health`.
-If that works but the normal lookup doesn't, check the client resolver and deploy
-the LAN DNS recursion-availability fix before retrying.
+| Component | Address | Instructions |
+| --- | --- | --- |
+| PostgreSQL | `postgres.platform:5432` (cluster only) | [Storage, credentials, and verification](platform/postgres/README.md) |
+| PostgreSQL smoke check | `http://postgres-check.platform.arpa/health` | [DNS, ingress, and database check](platform/postgres-check/README.md) |
+| Headlamp | `https://headlamp.platform.arpa/` | [Setup, login tokens, and metrics](platform/headlamp/README.md) |
+| Legacy Flux status page | `https://flux-status.platform.arpa/` | [Setup and authentication](platform/flux-status/README.md) |
 
 ## Migrating from Fleet
 
@@ -492,135 +433,6 @@ traefik.ingress.kubernetes.io/router.tls: "true"
 The wildcard covers one label (`myapp.apps.arpa`, not `api.myapp.apps.arpa`).
 Each app still needs a matching Ingress rule and backend Service. Existing HTTP
 routes and Ingresses with their own certificates are not migrated automatically.
-
-## Headlamp: Kubernetes and Flux dashboard
-
-[`platform/headlamp/`](platform/headlamp/) installs upstream Headlamp and the Flux
-plugin with the existing Flux helm-controller. A one-shot init container copies
-in the plugin; no extra operator, sidecar, or persistent volume is needed.
-Headlamp lets you inspect Flux sources, revisions, and reconciliation status,
-then drill into workloads, events, and logs. The viewer token uses Kubernetes
-read-only RBAC (including this Flux install's aggregated `view` permissions)
-and can read pod/node metrics. It cannot read Secrets or edit resources.
-
-After the changes are committed and pushed to the tracked branch, verify that
-Flux installed Headlamp, then open a local tunnel:
-
-```bash
-kubectl -n platform get helmrelease headlamp
-kubectl -n platform rollout status deploy/headlamp
-kubectl -n platform port-forward --address 127.0.0.1 svc/headlamp 8081:80
-```
-
-In a separate terminal, mint a short-lived login token:
-
-```bash
-kubectl -n platform create token headlamp-viewer --duration=1h
-```
-
-Open <http://127.0.0.1:8081>, choose token login, and use the token only in the
-local tunnel or on the trusted HTTPS endpoint below.
-
-### Headlamp LAN access
-
-The Traefik Ingress serves <https://headlamp.platform.arpa/> on HTTPS only. The
-existing wildcard DNS covers this name, and the old dashboard keeps its own URL.
-Headlamp uses its own Kubernetes token login; don't attach the old dashboard's
-BasicAuth middleware, since both use the `Authorization` header.
-
-Set up [Shared LAN TLS](#shared-lan-tls) before entering a Kubernetes token;
-Headlamp does not need its own TLS Secret. If you don't want to set up client
-trust, use the port-forward instead. After Flux applies the chart, verify the
-LAN route:
-
-```bash
-kubectl -n platform get ingress headlamp
-dig headlamp.platform.arpa A +short
-curl --fail --cacert "$HOME/.local/share/k3s-lan-tls/ca.crt" \
-  https://headlamp.platform.arpa/
-```
-
-The DNS result should be `192.168.0.241`, and HTTPS should serve the Headlamp
-sign-in page. Do not expose this dashboard through WAN port forwarding.
-
-### Namespace usage and AKS costs
-
-Headlamp can show recent pod/node CPU and memory when Metrics Server is
-available. Filter workloads by namespace, or use `kubectl top pods -n platform`
-for the same kind of snapshot. Resource requests and limits describe reserved
-capacity and caps, not measured usage. For historical CPU/memory totals grouped
-by namespace, use Prometheus (for example, with a Grafana dashboard).
-
-Headlamp does not calculate Azure bills. Its
-[OpenCost plugin](https://github.com/headlamp-k8s/plugins/tree/main/opencost)
-can display cost allocations from a separately installed OpenCost and
-Prometheus stack. On supported AKS Standard/Premium clusters,
-[AKS Cost Analysis](https://learn.microsoft.com/en-us/azure/aks/cost-analysis)
-is an alternative for namespace costs in the Azure portal that are reconciled
-with Azure billing data. Neither cost stack is installed here.
-
-## Read-only Flux status page
-
-[`platform/flux-status/`](platform/flux-status/) adds one small status pod, not
-another controller or operator. It shows readiness, revisions, and the latest
-Ready condition messages for `GitRepository`, `Kustomization`, and `HelmRelease`
-objects in `flux-system`. Its service account can only list those resource kinds
-in that namespace; it cannot read Secrets or trigger reconciliations.
-
-The LAN URL is <https://flux-status.platform.arpa/>. Before publishing the
-Ingress, create two Secrets in `platform`: `flux-status-auth` holds a bcrypt
-password hash for Traefik BasicAuth, and `flux-status-tls` holds a certificate
-and key for `flux-status.platform.arpa`. The NetworkPolicy assumes the k3s
-network policy controller is enabled and Traefik pods in `kube-system` have
-`app.kubernetes.io/name=traefik`; verify the label before deploying.
-
-```bash
-kubectl get crd middlewares.traefik.io
-kubectl -n kube-system get pods -l app.kubernetes.io/name=traefik
-```
-
-Use `htpasswd` (provided by the Manjaro `apache` package; no need to enable
-Apache) to provision the login. Use a certificate from a CA your LAN clients
-trust if you have one. Otherwise, the following first-time setup creates a
-local self-signed certificate and prompts for the dashboard password:
-
-```bash
-(
-  set -eu
-  umask 077
-  cert_dir="$HOME/.local/share/k3s-flux-status"
-  mkdir -p "$cert_dir"
-  htpasswd -cB "$cert_dir/users" viewer
-  openssl req -x509 -newkey rsa:3072 -nodes -days 90 \
-    -subj /CN=flux-status.platform.arpa \
-    -addext subjectAltName=DNS:flux-status.platform.arpa \
-    -keyout "$cert_dir/tls.key" -out "$cert_dir/tls.crt"
-  kubectl -n platform create secret generic flux-status-auth \
-    --from-file=users="$cert_dir/users"
-  kubectl -n platform create secret tls flux-status-tls \
-    --cert="$cert_dir/tls.crt" --key="$cert_dir/tls.key"
-)
-```
-
-Keep the key and password hash out of Git. Trust only the public certificate
-(`tls.crt`), not its private key, on clients that use the self-signed setup.
-After Flux applies the Ingress, check that requesting the URL without a login
-returns HTTP 401, then confirm access with the `viewer` login. For a CLI test
-with the self-signed certificate, `curl --cacert
-"$HOME/.local/share/k3s-flux-status/tls.crt" -u viewer
-https://flux-status.platform.arpa/` prompts for the password. Keep this Ingress
-LAN-only; do not port-forward it on the router.
-
-For a diagnostic fallback, use an authenticated Kubernetes port forward. It
-bypasses Traefik, so leave it bound to localhost:
-
-```bash
-kubectl -n platform rollout status deployment/flux-status
-kubectl -n platform port-forward --address 127.0.0.1 deployment/flux-status 8080:8080
-```
-
-Open <http://127.0.0.1:8080> and reload to refresh. If Flux cannot start or apply
-the platform at all, use the CLI health checks below instead.
 
 ## Flux health checks
 
