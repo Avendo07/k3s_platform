@@ -50,14 +50,16 @@ register the Git source. Run these steps once per cluster:
    Helmfile as shown under [Install](#install), and verify a default StorageClass
    is available for PostgreSQL. No Flux CLI is needed.
 2. **Install the day-zero stack.** Run `helmfile sync` to install MetalLB, the
-   LAN networking configuration, and the Flux controllers and CRDs. Verify DNS
+   LAN networking configuration, and the Flux controllers and CRDs. For LAN
+   HTTPS, follow [Shared LAN TLS](#shared-lan-tls) to provision the certificate
+   used by Traefik. Verify DNS
    at `192.168.0.243` and Traefik at `192.168.0.241` before relying on them.
    Configure the router to advertise `.243` if you want LAN clients to use these
    names automatically. Router DHCP is not required for Flux to fetch Git.
 3. **Publish and provision credentials.** Push the manifests to the branch
    listed in `bootstrap/platform-sync.yaml`. Create the `platform` namespace and
    [`postgres-auth`](#2-create-the-database-credentials-once) Secret. For the
-   dashboard's LAN URL, also provision
+   legacy custom dashboard, also provision
    [`flux-status-auth` and `flux-status-tls`](#read-only-flux-status-page).
    The default Git source is public and needs no Secret. For a private source,
    [configure its Git Secret](#3-register-the-git-source-and-verify) first.
@@ -411,6 +413,85 @@ configured upstream over TCP and UDP 53. The LAN also loses public DNS during a
 cluster outage. To recover client internet DNS, temporarily restore a working
 public resolver in DHCP and renew leases. See [Uninstall](#uninstall) to remove
 only the LAN customization or the whole stack.
+
+## Shared LAN TLS
+
+The `lan-network` chart manages Traefik's `default` TLSStore in `kube-system`.
+It reads one TLS Secret, `lan-wildcard-tls`, for `*.platform.arpa` and `*.apps.arpa`.
+Traefik must have its `TLSStore` CRD installed, and it uses only one store named
+`default` across its watched namespaces. If a default store already exists and
+isn't owned by `lan-network`, merge the configuration deliberately rather than
+creating a duplicate or replacing somebody else's configuration.
+
+```bash
+kubectl get crd tlsstores.traefik.io
+kubectl get tlsstores.traefik.io -A
+```
+
+### Generate and provision the shared certificate
+
+If you already have a trusted LAN CA, issue a server certificate with both DNS
+SANs and skip generating a new CA. Otherwise, run this once in a shell with
+`openssl` to create a password-protected CA and sign a wildcard certificate.
+Use a new private directory so the command cannot overwrite older keys:
+
+```bash
+(
+  set -eu
+  umask 077
+  cert_dir="$HOME/.local/share/k3s-lan-tls"
+  mkdir -p "$HOME/.local/share"
+  mkdir "$cert_dir"
+  cd "$cert_dir"
+  openssl req -x509 -newkey rsa:3072 -sha256 -days 3650 \
+    -subj '/CN=k3s LAN Root CA' \
+    -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+    -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+    -keyout ca.key -out ca.crt
+  openssl req -new -newkey rsa:3072 -nodes -sha256 \
+    -subj '/CN=*.platform.arpa' -keyout tls.key -out tls.csr
+  cat > server.ext <<'EOF'
+  basicConstraints=critical,CA:FALSE
+  keyUsage=critical,digitalSignature,keyEncipherment
+  extendedKeyUsage=serverAuth
+  subjectAltName=DNS:*.platform.arpa,DNS:*.apps.arpa
+EOF
+  openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+    -sha256 -days 90 -extfile server.ext -out tls.crt
+)
+```
+
+Upload only the wildcard **server** certificate and key, never the CA private
+key. Run this with the intended kubeconfig from the repository root:
+
+```bash
+cert_dir="$HOME/.local/share/k3s-lan-tls"
+kubectl -n kube-system create secret tls lan-wildcard-tls \
+  --cert="$cert_dir/tls.crt" --key="$cert_dir/tls.key" \
+  --dry-run=client -o yaml | kubectl apply --server-side -f -
+helmfile -l name=lan-network sync
+```
+
+On a fresh cluster use `helmfile sync` as described in the bootstrap checklist
+instead of the targeted update. Keep `ca.key` offline and both private keys out
+of Git. Install only the public `ca.crt` in each client's trust store once.
+Renew the leaf before it expires using the same CA and update the same Secret;
+Traefik watches the Secret and clients do not need to re-trust the CA.
+
+### Use shared TLS on an app Ingress
+
+Set `ingressClassName: traefik`, use a hostname such as `myapp.apps.arpa`, and
+add these Ingress annotations. Do not set `spec.tls[].secretName`; that would
+select a per-app certificate instead of relying on the default store.
+
+```yaml
+traefik.ingress.kubernetes.io/router.entrypoints: websecure
+traefik.ingress.kubernetes.io/router.tls: "true"
+```
+
+The wildcard covers one label (`myapp.apps.arpa`, not `api.myapp.apps.arpa`).
+Each app still needs a matching Ingress rule and backend Service. Existing HTTP
+routes and Ingresses with their own certificates are not migrated automatically.
 
 ## Read-only Flux status page
 

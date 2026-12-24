@@ -34,7 +34,7 @@ pacman -Q helm helmfile bind
 | ServiceLB | Bundled k3s component | Must be disabled on the target server before using MetalLB. |
 | MetalLB | `helmfile.yaml` | Chart `0.14.9`; live installation not checked. |
 | MetalLB config | `charts/metallb-config` | Local chart `0.1.0`; live installation not checked. |
-| LAN network config | `charts/lan-network` | Local chart `0.1.0`; not applied by this change. |
+| LAN network config | `charts/lan-network` | Local chart `0.2.0`; includes the shared Traefik TLS store. |
 | Flux 2 | `helmfile.yaml` | Chart `2.20.0`; live installation not checked. |
 | Fleet | Former repository configuration | Not installed by the current Helmfile. See the [migration notes](README.md#migrating-from-fleet) to inventory any existing Fleet installation. |
 | Former DNS service at `192.168.0.243` | Previous setup | Reported as formerly using Traefik or NGINX; exact DNS component and version not verified. |
