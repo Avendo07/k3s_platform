@@ -58,8 +58,8 @@ register the Git source. Run these steps once per cluster:
    names automatically. Router DHCP is not required for Flux to fetch Git.
 3. **Publish and provision credentials.** Push the manifests to the branch
    listed in `bootstrap/platform-sync.yaml`. Create the `platform` namespace and
-   [`postgres-auth`](#2-create-the-database-credentials-once) Secret. For the
-   legacy custom dashboard, also provision
+   [`postgres-auth`](#2-create-the-database-credentials-once) Secret. Headlamp
+   uses the shared LAN certificate. The legacy custom dashboard still uses
    [`flux-status-auth` and `flux-status-tls`](#read-only-flux-status-page).
    The default Git source is public and needs no Secret. For a private source,
    [configure its Git Secret](#3-register-the-git-source-and-verify) first.
@@ -492,6 +492,72 @@ traefik.ingress.kubernetes.io/router.tls: "true"
 The wildcard covers one label (`myapp.apps.arpa`, not `api.myapp.apps.arpa`).
 Each app still needs a matching Ingress rule and backend Service. Existing HTTP
 routes and Ingresses with their own certificates are not migrated automatically.
+
+## Headlamp: Kubernetes and Flux dashboard
+
+[`platform/headlamp/`](platform/headlamp/) installs upstream Headlamp and the Flux
+plugin with the existing Flux helm-controller. A one-shot init container copies
+in the plugin; no extra operator, sidecar, or persistent volume is needed.
+Headlamp lets you inspect Flux sources, revisions, and reconciliation status,
+then drill into workloads, events, and logs. The viewer token uses Kubernetes
+read-only RBAC (including this Flux install's aggregated `view` permissions)
+and can read pod/node metrics. It cannot read Secrets or edit resources.
+
+After the changes are committed and pushed to the tracked branch, verify that
+Flux installed Headlamp, then open a local tunnel:
+
+```bash
+kubectl -n platform get helmrelease headlamp
+kubectl -n platform rollout status deploy/headlamp
+kubectl -n platform port-forward --address 127.0.0.1 svc/headlamp 8081:80
+```
+
+In a separate terminal, mint a short-lived login token:
+
+```bash
+kubectl -n platform create token headlamp-viewer --duration=1h
+```
+
+Open <http://127.0.0.1:8081>, choose token login, and use the token only in the
+local tunnel or on the trusted HTTPS endpoint below.
+
+### Headlamp LAN access
+
+The Traefik Ingress serves <https://headlamp.platform.arpa/> on HTTPS only. The
+existing wildcard DNS covers this name, and the old dashboard keeps its own URL.
+Headlamp uses its own Kubernetes token login; don't attach the old dashboard's
+BasicAuth middleware, since both use the `Authorization` header.
+
+Set up [Shared LAN TLS](#shared-lan-tls) before entering a Kubernetes token;
+Headlamp does not need its own TLS Secret. If you don't want to set up client
+trust, use the port-forward instead. After Flux applies the chart, verify the
+LAN route:
+
+```bash
+kubectl -n platform get ingress headlamp
+dig headlamp.platform.arpa A +short
+curl --fail --cacert "$HOME/.local/share/k3s-lan-tls/ca.crt" \
+  https://headlamp.platform.arpa/
+```
+
+The DNS result should be `192.168.0.241`, and HTTPS should serve the Headlamp
+sign-in page. Do not expose this dashboard through WAN port forwarding.
+
+### Namespace usage and AKS costs
+
+Headlamp can show recent pod/node CPU and memory when Metrics Server is
+available. Filter workloads by namespace, or use `kubectl top pods -n platform`
+for the same kind of snapshot. Resource requests and limits describe reserved
+capacity and caps, not measured usage. For historical CPU/memory totals grouped
+by namespace, use Prometheus (for example, with a Grafana dashboard).
+
+Headlamp does not calculate Azure bills. Its
+[OpenCost plugin](https://github.com/headlamp-k8s/plugins/tree/main/opencost)
+can display cost allocations from a separately installed OpenCost and
+Prometheus stack. On supported AKS Standard/Premium clusters,
+[AKS Cost Analysis](https://learn.microsoft.com/en-us/azure/aks/cost-analysis)
+is an alternative for namespace costs in the Azure portal that are reconciled
+with Azure billing data. Neither cost stack is installed here.
 
 ## Read-only Flux status page
 

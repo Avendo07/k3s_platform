@@ -1,0 +1,79 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: headlamp
+spec:
+  interval: 1h
+  url: https://kubernetes-sigs.github.io/headlamp/
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: headlamp
+spec:
+  interval: 30m
+  releaseName: headlamp
+  chart:
+    spec:
+      chart: headlamp
+      version: "0.47.0"
+      sourceRef:
+        kind: HelmRepository
+        name: headlamp
+  values:
+    clusterRoleBinding:
+      create: false
+    config:
+      unsafeUseServiceAccountToken: false
+      pluginsDir: /headlamp/plugins
+    ingress:
+      enabled: true
+      ingressClassName: traefik
+      annotations:
+        traefik.ingress.kubernetes.io/router.entrypoints: websecure
+        traefik.ingress.kubernetes.io/router.tls: "true"
+      hosts:
+        - host: headlamp.platform.arpa
+          paths:
+            - path: /
+              type: Prefix
+
+    podSecurityContext:
+      fsGroup: 101
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        memory: 256Mi
+    initContainers:
+      - name: flux-plugin
+        image: ghcr.io/headlamp-k8s/headlamp-plugin-flux:v0.7.0
+        command: ["/bin/sh", "-ec", "cp -R /plugins/. /build/plugins/"]
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 100
+          runAsGroup: 101
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: 25m
+            memory: 32Mi
+          limits:
+            memory: 64Mi
+        volumeMounts:
+          - name: plugins
+            mountPath: /build/plugins
+    volumes:
+      - name: plugins
+        emptyDir:
+          sizeLimit: 64Mi
+    volumeMounts:
+      - name: plugins
+        mountPath: /headlamp/plugins
+        readOnly: true

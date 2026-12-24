@@ -5,3 +5,4 @@ resources:
   - postgres
   - postgres-check
   - flux-status
+  - headlamp
