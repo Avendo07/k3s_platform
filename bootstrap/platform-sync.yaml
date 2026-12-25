@@ -20,6 +20,10 @@ spec:
   prune: false
   wait: true
   timeout: 5m
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
   sourceRef:
     kind: GitRepository
     name: platform-source

@@ -63,7 +63,8 @@ register the Git source. Run these steps once per cluster:
    [`flux-status-auth` and `flux-status-tls`](platform/flux-status/README.md).
    The default Git source is public and needs no Secret. For a private source,
    [configure its Git Secret](#register-the-git-source-and-verify) first.
-4. **Start reconciliation.** Apply the bootstrap manifest once, then check the
+4. **Start reconciliation.** Provision the one-time [SOPS age identity](bootstrap/SOPS.md#one-time-cluster-setup)
+   in `flux-system/sops-age`. Then apply the bootstrap manifest and check the
    source and Kustomization:
 
    ```bash
@@ -138,9 +139,11 @@ reverse CRD schema or stored-resource changes safely.
 
 Helmfile installs the Flux controllers and CRDs. Apply
 [`bootstrap/platform-sync.yaml`](bootstrap/platform-sync.yaml) once with `kubectl`
-after the CRDs are ready and, for a private source, the Git credential Secret
-is in place. This registers the repository and reconciles `platform/`; no Flux
-CLI is required.
+after the CRDs and [SOPS age identity](bootstrap/SOPS.md) are ready and, for a
+private source, the Git credential Secret is in place. This registers the
+repository and reconciles `platform/`; no Flux CLI is required. Developers can
+[encrypt app credentials with the public recipient](bootstrap/SOPS.md#developer-workflow)
+without needing cluster access.
 Flux CRDs are annotated with Helm's `helm.sh/resource-policy: keep`, so chart
 uninstall/Helmfile destroy retains them. This does not retain Flux custom
 resources automatically, nor does it protect CRDs from manual deletion. Plan
@@ -150,8 +153,9 @@ retained CRDs.
 
 ### Register the Git source and verify
 
-The default Git source is public. For that source, skip `.env` and the Git
-Secret and go straight to applying the bootstrap manifest below.
+Provision the [SOPS age identity](bootstrap/SOPS.md#one-time-cluster-setup)
+before applying the bootstrap manifest. The default Git source is public, so
+it doesn't require `.env` or a separate Git credential Secret.
 
 For private GitHub access over HTTPS, add `spec.secretRef.name: platform-git-auth`
 to the `GitRepository` in the bootstrap manifest and create an expiring fine-grained personal
@@ -208,6 +212,7 @@ setup, access, and verification steps:
 | PostgreSQL smoke check | `http://postgres-check.platform.arpa/health` | [DNS, ingress, and database check](platform/postgres-check/README.md) |
 | Headlamp | `https://headlamp.platform.arpa/` | [Setup, login tokens, and metrics](platform/headlamp/README.md) |
 | Legacy Flux status page | `https://flux-status.platform.arpa/` | [Setup and authentication](platform/flux-status/README.md) |
+| External Secrets Operator | No LAN endpoint | [Generated passwords and smoke test](platform/external-secrets/README.md) |
 
 ## Migrating from Fleet
 
