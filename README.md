@@ -141,7 +141,10 @@ Helmfile installs the Flux controllers and CRDs. Apply
 [`bootstrap/platform-sync.yaml`](bootstrap/platform-sync.yaml) once with `kubectl`
 after the CRDs and [SOPS age identity](bootstrap/SOPS.md) are ready and, for a
 private source, the Git credential Secret is in place. This registers the
-repository and reconciles `platform/`; no Flux CLI is required. Developers can
+repository and reconciles `platform/` and `credentials/`; no Flux CLI is
+required. `platform` installs ESO, then `platform-credentials` applies
+[generator declarations](platform/external-secrets/README.md) from Git.
+Developers can
 [encrypt app credentials with the public recipient](bootstrap/SOPS.md#developer-workflow)
 without needing cluster access.
 Flux CRDs are annotated with Helm's `helm.sh/resource-policy: keep`, so chart
@@ -192,14 +195,16 @@ kubectl -n flux-system get gitrepositories,kustomizations
 kubectl -n platform get pods,pvc,svc,ingress
 ```
 
-Look for `Ready=True` on both Flux resources. On failure, use `kubectl -n
+Look for `Ready=True` on `platform-source`, `platform`, and
+`platform-credentials`. On failure, use `kubectl -n
 flux-system describe gitrepository platform-source` to inspect the source
 status. To rotate a private token, update `.env` and rerun the Secret command.
 Flux uses the Kubernetes Secret, not the local file, after bootstrap; protect access to both.
 
-Pruning is initially disabled so removing a manifest from Git won't automatically
-remove the platform workloads. Review backups and retention before changing that
-setting or deleting the `platform` namespace.
+Pruning is disabled for `platform` workloads. It is enabled for
+`platform-credentials`, so removing a credential declaration can also delete
+its owned Secret. Review backups and retention before removing production
+credentials or deleting the `platform` namespace.
 
 ## Platform applications
 

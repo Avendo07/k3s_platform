@@ -14,9 +14,11 @@ You need Kubernetes 1.30 or newer and the repo's existing Flux source, Helm and
 Kustomize controllers. Check for an existing ESO installation before rolling
 this out; don't install a second release over someone else's CRDs or webhooks.
 On a new cluster, follow the [bootstrap checklist](../../README.md#bootstrap-a-new-cluster)
-including the one-time SOPS key setup. On a running cluster, commit and push the
-ESO manifests to the tracked branch. Flux's `platform` reconciliation installs
-ESO; no manual Helm install is needed.
+including the one-time SOPS key setup. On a running cluster, push the manifests
+and reapply `bootstrap/platform-sync.yaml` once as an admin to register the
+`platform-credentials` Kustomization. Flux installs ESO from `platform/`, then
+reconciles `credentials/` after `platform` is ready. No manual Helm install or
+per-credential `kubectl apply` is needed.
 
 ```bash
 kubectl -n flux-system get kustomization platform
@@ -26,20 +28,20 @@ kubectl wait --for=condition=Established \
   --timeout=2m
 ```
 
-## Run the optional smoke test
+## Verify the Git-managed smoke test
 
-From the repository root, register the disposable Flux Kustomization. It depends
-on `platform`, so the generator manifests are reconciled only after the
-platform HelmRelease is ready. This applies generator declarations, **not** a
-Secret or a credential from the workstation:
+The disposable test is included in [`credentials/kustomization.yaml`](../../credentials/kustomization.yaml).
+After the new revision is pushed and the credentials path is registered once,
+Flux applies the generator and ESO creates `eso-smoke-auth`. These commands
+only check the result:
 
 ```bash
-kubectl apply -f bootstrap/eso-smoke.yaml
+kubectl -n flux-system wait --for=condition=Ready kustomization/platform-credentials --timeout=5m
 kubectl -n platform wait --for=condition=Ready externalsecret/eso-smoke --timeout=2m
 kubectl -n platform get secret eso-smoke-auth
 ```
 
-If it isn't ready, inspect `kubectl -n flux-system describe kustomization eso-smoke`
+If it isn't ready, inspect `kubectl -n flux-system describe kustomization platform-credentials`
 and `kubectl -n platform describe externalsecret eso-smoke` if the latter exists.
 The generated Secret contains a `password` key. If an authorized operator needs
 to log in, retrieve the value on a private terminal, not in chat, logs, or Git:
@@ -48,20 +50,31 @@ to log in, retrieve the value on a private terminal, not in chat, logs, or Git:
 kubectl -n platform get secret eso-smoke-auth -o jsonpath='{.data.password}' | base64 --decode
 ```
 
-Remove the disposable test with `kubectl delete -f bootstrap/eso-smoke.yaml`.
-Its Kustomization prunes the generator and ExternalSecret; the test Secret is
-owned by the ExternalSecret and Kubernetes garbage-collects it.
+To remove the disposable test, delete its `eso-smoke` entry from
+`credentials/kustomization.yaml` and push. Flux prunes the generator and
+ExternalSecret; Kubernetes garbage-collects the owned test Secret. If you had
+already applied the old standalone `eso-smoke` Flux Kustomization, delete that
+Kustomization before registering `platform-credentials` so they do not both
+manage the test. Deleting the old one may delete and recreate the disposable
+Secret.
 
 ## Use for an app
 
-Copy the pattern in [`smoke/password.yaml`](smoke/password.yaml) into a
-Flux-reconciled app directory. Give the generator, ExternalSecret, and target
-unique names. Keep the workload, `Password` and `ExternalSecret` together in
-`platform`; the controller does not manage other namespaces. Put these resources
-in a Kustomization that depends on `platform`, not in the same reconciliation
-that installs ESO, so new cluster bootstraps don't try to apply CRs before the
-CRDs exist. If a Kustomization also contains SOPS-encrypted files it needs its
-own `spec.decryption` setting; Flux dependencies do not inherit it.
+Copy the pattern in [`credentials/eso-smoke/password.yaml`](../../credentials/eso-smoke/password.yaml)
+into a new entry under `credentials/`, add it to `credentials/kustomization.yaml`,
+and push. Give the generator, ExternalSecret, and target unique names. Keep the
+workload and generated Secret in `platform`; the controller does not manage
+other namespaces. No change under `bootstrap/` is needed. Keep SOPS-encrypted
+manifests on a SOPS-enabled reconciliation path; `platform-credentials` does
+not inherit SOPS from `platform`.
+
+Before migrating PostgreSQL or Headlamp to a credential generated here, plan
+credential migration and first-install ordering. If a workload in `platform`
+needs one of these generated Secrets to become Ready, `platform` can block
+`platform-credentials` while waiting on that same Secret. Move that workload to
+a downstream reconciliation, or separate ESO into an upstream infrastructure
+reconciliation, before introducing the dependency. Headlamp's Kubernetes login
+tokens are not generated passwords.
 
 Reference `<target name>` through `secretKeyRef` with key `password`, or mount
 the Secret as a file. Kubernetes waits for required Secrets before starting a
