@@ -6,3 +6,4 @@ resources:
   - postgres-check
   - flux-status
   - headlamp
+  - external-secrets
